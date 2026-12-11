@@ -1,3 +1,4 @@
+import os
 import argparse
 import asyncio
 import logging
@@ -253,7 +254,7 @@ class FallTemplateBot2026(ForecastBot):
             num_validation_samples=self._structure_output_validation_samples,
             additional_instructions=parsing_instructions,
         )
-        decimal_pred = max(0.01, min(0.99, binary_prediction.prediction_in_decimal))
+        decimal_pred = max(0.02, min(0.98, binary_prediction.prediction_in_decimal))  # clip 2-98% (research: clipping helps)
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -718,17 +719,19 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms={
+            # Free Gemini API key for now (Metaculus credits reopen before the Jan season).
+            # BOT_MODEL can be changed in the workflow without code edits.
+            "default": GeneralLlm(
+                model=(os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
+                temperature=0.3,
+                timeout=180,
+                allowed_tries=3,
+            ),
+            "summarizer": (os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash"),
+            "researcher": (os.getenv("BOT_RESEARCHER") or os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
+            "parser": (os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash"),
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
