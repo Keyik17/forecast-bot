@@ -47,6 +47,36 @@ dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+class PacedLlm(GeneralLlm):
+    """GeneralLlm that paces calls per model and waits out free-tier 429s
+    (Gemini free plan has per-minute limits)."""
+
+    _locks: dict = {}
+    _last_call: dict = {}
+    MIN_GAP_SECONDS = float(os.getenv("LLM_MIN_GAP_SECONDS", "7"))
+
+    async def invoke(self, prompt, system_prompt=None):  # type: ignore[override]
+        import time
+        lock = PacedLlm._locks.setdefault(self.model, asyncio.Lock())
+        for attempt in range(6):
+            async with lock:
+                wait = PacedLlm._last_call.get(self.model, 0) + self.MIN_GAP_SECONDS - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                PacedLlm._last_call[self.model] = time.monotonic()
+            try:
+                return await super().invoke(prompt, system_prompt)
+            except Exception as e:  # noqa: BLE001
+                msg = str(e)
+                if ("429" in msg or "RateLimit" in msg or "RESOURCE_EXHAUSTED" in msg) and attempt < 5:
+                    if "PerDay" in msg:
+                        raise
+                    logger.warning(f"Rate limited on {self.model}; waiting 65s (attempt {attempt + 1})")
+                    await asyncio.sleep(65)
+                    continue
+                raise
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -126,7 +156,7 @@ class FallTemplateBot2026(ForecastBot):
         1  # Set this to whatever works for your search-provider/ai-model rate limits
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
-    _structure_output_validation_samples = 2
+    _structure_output_validation_samples = 1
 
     ##################################### RESEARCH #####################################
 
@@ -713,7 +743,7 @@ if __name__ == "__main__":
     # uncomment and edit to pin specific models.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=int(os.getenv("PREDICTIONS_PER_REPORT", "3")),
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
@@ -722,15 +752,15 @@ if __name__ == "__main__":
         llms={
             # Free Gemini API key for now (Metaculus credits reopen before the Jan season).
             # BOT_MODEL can be changed in the workflow without code edits.
-            "default": GeneralLlm(
+            "default": PacedLlm(
                 model=(os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
                 temperature=0.3,
                 timeout=180,
                 allowed_tries=3,
             ),
-            "summarizer": (os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash"),
-            "researcher": (os.getenv("BOT_RESEARCHER") or os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
-            "parser": (os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash"),
+            "summarizer": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
+            "researcher": PacedLlm(model=(os.getenv("BOT_RESEARCHER") or os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"), temperature=0.2, timeout=180, allowed_tries=2),
+            "parser": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
         },
     )
 
