@@ -72,6 +72,7 @@ def check_environment(strict: bool = True) -> None:
         _is_real_env(k)
         for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
     )
+    has_llm_key = has_llm_key or os.getenv("BOT_BACKEND") == "claude_cli"
     if not has_llm_key:
         problems.append(
             "No LLM key set. Set OPENROUTER_API_KEY, OPENAI_API_KEY or "

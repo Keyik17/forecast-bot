@@ -77,6 +77,56 @@ class PacedLlm(GeneralLlm):
                 raise
 
 
+class ClaudeCliLlm(GeneralLlm):
+    """Uses the local Claude Code CLI (user's Claude subscription) instead of an API key.
+    Research calls may use web search; forecasting/parsing calls get no tools."""
+
+    _sem = asyncio.Semaphore(int(os.getenv("CLAUDE_CLI_CONCURRENCY", "2")))
+    NO_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,Task,Agent,WebFetch,WebSearch,TodoWrite,Skill"
+
+    def __init__(self, cli_model: str = "opus", allow_web: bool = False, **kwargs):
+        super().__init__(model="anthropic/claude-cli", **kwargs)
+        self.cli_model = cli_model
+        self.allow_web = allow_web
+
+    async def invoke(self, prompt, system_prompt=None):  # type: ignore[override]
+        import shutil
+        import tempfile
+        text = prompt if isinstance(prompt, str) else str(prompt)
+        if system_prompt:
+            text = system_prompt + "\n\n" + text
+        exe = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
+        args = [exe, "-p", "--model", self.cli_model, "--no-session-persistence", "--output-format", "text"]
+        if self.allow_web:
+            args += ["--allowedTools", "WebSearch,WebFetch", "--disallowedTools",
+                     "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,Task,Agent,TodoWrite,Skill"]
+        else:
+            args += ["--disallowedTools", self.NO_TOOLS]
+        last_err = ""
+        for attempt in range(3):
+            async with ClaudeCliLlm._sem:
+                with tempfile.TemporaryDirectory() as d:
+                    proc = await asyncio.create_subprocess_exec(
+                        *args, cwd=d,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    try:
+                        out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout=900)
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        last_err = "timeout"
+                        continue
+            result = out.decode().strip()
+            if proc.returncode == 0 and result:
+                return result
+            last_err = (err.decode() or result)[-500:]
+            logger.warning(f"claude CLI failed (attempt {attempt + 1}): {last_err}")
+            await asyncio.sleep(30 * (attempt + 1))
+        raise RuntimeError(f"claude CLI failed: {last_err}")
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -749,19 +799,29 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        llms={
-            # Free Gemini API key for now (Metaculus credits reopen before the Jan season).
-            # BOT_MODEL can be changed in the workflow without code edits.
-            "default": PacedLlm(
-                model=(os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
-                temperature=0.3,
-                timeout=180,
-                allowed_tries=3,
-            ),
-            "summarizer": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
-            "researcher": PacedLlm(model=(os.getenv("BOT_RESEARCHER") or os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"), temperature=0.2, timeout=180, allowed_tries=2),
-            "parser": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
-        },
+        llms=(
+            {
+                # Local Claude subscription via the Claude Code CLI (BOT_BACKEND=claude_cli)
+                "default": ClaudeCliLlm(cli_model=os.getenv("CLAUDE_FORECAST_MODEL", "opus")),
+                "summarizer": ClaudeCliLlm(cli_model=os.getenv("CLAUDE_SMALL_MODEL", "haiku")),
+                "researcher": ClaudeCliLlm(cli_model=os.getenv("CLAUDE_RESEARCH_MODEL", "sonnet"), allow_web=True),
+                "parser": ClaudeCliLlm(cli_model=os.getenv("CLAUDE_SMALL_MODEL", "haiku")),
+            }
+            if os.getenv("BOT_BACKEND") == "claude_cli"
+            else {
+                # Free Gemini API key for now (Metaculus credits reopen before the Jan season).
+                # BOT_MODEL can be changed in the workflow without code edits.
+                "default": PacedLlm(
+                    model=(os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"),
+                    temperature=0.3,
+                    timeout=180,
+                    allowed_tries=3,
+                ),
+                "summarizer": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
+                "researcher": PacedLlm(model=(os.getenv("BOT_RESEARCHER") or os.getenv("BOT_MODEL") or "gemini/gemini-3.5-flash"), temperature=0.2, timeout=180, allowed_tries=2),
+                "parser": PacedLlm(model=(os.getenv("BOT_SMALL_MODEL") or "gemini/gemini-3.5-flash-lite"), temperature=0, timeout=120, allowed_tries=2),
+            }
+        ),
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
