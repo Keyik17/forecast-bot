@@ -96,7 +96,7 @@ class ClaudeCliLlm(GeneralLlm):
         if system_prompt:
             text = system_prompt + "\n\n" + text
         exe = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
-        args = [exe, "-p", "--model", self.cli_model, "--no-session-persistence", "--output-format", "text"]
+        args = [exe, "-p", text, "--model", self.cli_model, "--no-session-persistence", "--output-format", "text"]
         if self.allow_web:
             args += ["--allowedTools", "WebSearch,WebFetch", "--disallowedTools",
                      "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,Task,Agent,TodoWrite,Skill"]
@@ -108,12 +108,12 @@ class ClaudeCliLlm(GeneralLlm):
                 with tempfile.TemporaryDirectory() as d:
                     proc = await asyncio.create_subprocess_exec(
                         *args, cwd=d,
-                        stdin=asyncio.subprocess.PIPE,
+                        stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
                     try:
-                        out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout=900)
+                        out, err = await asyncio.wait_for(proc.communicate(), timeout=900)
                     except asyncio.TimeoutError:
                         proc.kill()
                         last_err = "timeout"
